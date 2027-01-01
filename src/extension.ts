@@ -3,7 +3,7 @@ import * as vscode from "vscode";
 import { WritingCompletionProvider } from "./completionProvider";
 import { getConfig, isPredictionEnabledForDocument, resolveStyleDirectory } from "./config";
 import { DocumentIndex } from "./documentIndex";
-import { IProvider, createProvider } from "./providers";
+import { IProvider, ModelListError, createProvider } from "./providers";
 
 let index: DocumentIndex;
 let output: vscode.OutputChannel;
@@ -473,13 +473,31 @@ async function selectModelForCurrentProvider(allowBack: boolean): Promise<boolea
     }
 
     const provider = await createProvider(config, output);
-    const models = await vscode.window.withProgress(
-      {
-        location: vscode.ProgressLocation.Notification,
-        title: `Ghost Writer: Loading ${providerLabel(config.provider)} models…`
-      },
-      async () => provider.listModels ? provider.listModels() : []
-    );
+    let models: string[];
+    try {
+      models = await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: `Ghost Writer: Loading ${providerLabel(config.provider)} models…`
+        },
+        async () => provider.listModels ? provider.listModels() : []
+      );
+    } catch (error) {
+      const failure = error instanceof ModelListError ? error : undefined;
+      const needsKey = config.provider === "openrouter" &&
+        (failure?.status === 401 || failure?.status === 403);
+      const action = await vscode.window.showErrorMessage(
+        `Ghost Writer could not load ${providerLabel(config.provider)} models: ${failure?.message ?? "Request failed"}.`,
+        needsKey ? "Set API Key" : "Open Connection Settings"
+      );
+      if (action === "Set API Key" && await setOpenRouterApiKey()) {
+        continue;
+      }
+      if (action === "Open Connection Settings") {
+        await openProviderSettings(config.provider);
+      }
+      return false;
+    }
     if (models.length === 0) {
       const action = await vscode.window.showWarningMessage(
         `No ${providerLabel(config.provider)} models were found.`,
