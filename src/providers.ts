@@ -175,6 +175,41 @@ export async function createProvider(config: GhostWriterConfig, output: vscode.O
   }
 }
 
+export class ModelListError extends Error {
+  constructor(message: string, readonly status?: number) {
+    super(message);
+  }
+}
+
+// Only a successful catalog response can mean "no models". Never display raw
+// response bodies or fetch errors, which may contain private connection details.
+async function fetchModelList(
+  url: string, options: RequestInit, collection: "models" | "data", field: "name" | "id"
+): Promise<string[]> {
+  let response: Response;
+  try {
+    response = await fetch(url, { ...options, signal: AbortSignal.timeout(15_000) });
+  } catch (error) {
+    throw new ModelListError(error instanceof Error && error.name === "TimeoutError"
+      ? "Connection timed out" : "Connection failed");
+  }
+  if (!response.ok) {
+    throw new ModelListError(`HTTP ${response.status}`, response.status);
+  }
+  const body = await response.json().catch(() => null);
+  const entries = body?.[collection];
+  if (!Array.isArray(entries)) {
+    throw new ModelListError("Invalid model list");
+  }
+  return entries.map(entry => {
+    const id = entry?.[field];
+    if (typeof id !== "string" || !id.trim()) {
+      throw new ModelListError("Invalid model list");
+    }
+    return id;
+  });
+}
+
 /** Ollama プロバイダ実装 */
 export class OllamaProvider implements IProvider {
   readonly name: ProviderType = "ollama";
@@ -317,16 +352,7 @@ export class OllamaProvider implements IProvider {
   }
 
   async listModels(): Promise<string[]> {
-    try {
-      const response = await fetch(`${this.config.ollamaUrl}/api/tags`, {
-        signal: AbortSignal.timeout(15_000)
-      });
-      if (!response.ok) { return []; }
-      const data = await response.json();
-      return (data.models ?? []).map((m: { name: string }) => m.name);
-    } catch {
-      return [];
-    }
+    return fetchModelList(`${this.config.ollamaUrl}/api/tags`, {}, "models", "name");
   }
 
   async testConnection(): Promise<{ ok: boolean; error?: string }> {
@@ -502,19 +528,11 @@ export class OpenRouterProvider implements IProvider {
   }
 
   async listModels(): Promise<string[]> {
-    if (!this.config.openrouterApiKey) { return []; }
-    try {
-      const response = await fetch(`${this.config.openrouterUrl}/models`, {
-        headers: this.getHeaders(),
-        redirect: "error",
-        signal: AbortSignal.timeout(15_000)
-      });
-      if (!response.ok) { return []; }
-      const data = await response.json();
-      return (data.data ?? []).map((m: { id: string }) => m.id);
-    } catch {
-      return [];
-    }
+    if (!this.config.openrouterApiKey) { throw new ModelListError("Missing API key"); }
+    return fetchModelList(`${this.config.openrouterUrl}/models`, {
+      headers: this.getHeaders(),
+      redirect: "error"
+    }, "data", "id");
   }
 
   async testConnection(): Promise<{ ok: boolean; error?: string }> {
